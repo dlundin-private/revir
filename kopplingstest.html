@@ -105,13 +105,14 @@ async function dumpStats(pc){
   try {
     const st = await pc.getStats(), byId = {};
     st.forEach(r => { byId[r.id] = r; });
-    const lines = [];
+    const lines = [], remote = [];
     st.forEach(r => {
+      if (r.type === 'remote-candidate') remote.push(`${r.address || r.ip || '?'}:${r.port} ${r.candidateType || ''}`);
       if (r.type !== 'candidate-pair') return;
       const l = byId[r.localCandidateId] || {}, m = byId[r.remoteCandidateId] || {};
-      lines.push(`${l.address || l.ip || '?'}:${l.port} → ${m.address || m.ip || '?'}:${m.port}  ${r.state}, skickade ${r.requestsSent || 0}, svar ${r.responsesReceived || 0}`);
+      lines.push(`${l.address || l.ip || '?'}:${l.port} → ${m.address || m.ip || '?'}:${m.port}  ${r.state}, frågor ${r.requestsSent || 0}/${r.requestsReceived || 0} (skickade/fick), svar ${r.responsesSent || 0}/${r.responsesReceived || 0}`);
     });
-    log(`Försök (${lines.length}):\n  ` + (lines.join('\n  ') || 'inga'));
+    log(`Motpartens adresser i webbläsaren: ${remote.join('  ') || 'inga'}\n  Försök (${lines.length}):\n  ` + (lines.join('\n  ') || 'inga'));
   } catch(e){ log('Ingen statistik: ' + e.message); }
 }
 function watch(pc){
@@ -120,7 +121,14 @@ function watch(pc){
     if (pc.connectionState === 'connected' || pc.connectionState === 'failed') release();
     if (pc.connectionState === 'failed') dumpStats(pc);
   });
-  pc.addEventListener('iceconnectionstatechange', () => log('ICE: ' + pc.iceConnectionState));
+  // Skriv ut försöken medan enheterna försöker, eftersom en del webbläsare tömmer
+  // statistiken när kopplingen misslyckats.
+  let probe = 0;
+  pc.addEventListener('iceconnectionstatechange', () => {
+    log('ICE: ' + pc.iceConnectionState);
+    if (pc.iceConnectionState === 'checking' && !probe) probe = setInterval(() => dumpStats(pc), 4000);
+    if (pc.iceConnectionState !== 'checking' && probe){ clearInterval(probe); probe = 0; }
+  });
   const cands = (pc.localDescription?.sdp.match(/^a=candidate:.*$/gm) || []);
   const hidden = cands.length && cands.every(c => / \S+\.local /.test(c));
   log(`Egna kandidater (${cands.length}${hidden ? ', bara .local-namn' : ''}):\n  ` + cands.join('\n  '));
