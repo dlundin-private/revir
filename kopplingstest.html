@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Revir – kopplingstest</title>
+<style>
+:root{--bg:#e6edf6;--panel:#fff;--text:#1c2738;--muted:#56657a;--btn:#2f6fe4;--btn-text:#fff;--ok:#16a34a;--bad:#dc2626;color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121821;--panel:#1e2633;--text:#eef3fa;--muted:#a3b0c2;--btn:#4a86f2;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#121821;--panel:#1e2633;--text:#eef3fa;--muted:#a3b0c2;--btn:#4a86f2;color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--text);font:17px/1.4 ui-rounded,"SF Pro Rounded","Segoe UI",system-ui,sans-serif;padding:16px;padding-top:calc(env(safe-area-inset-top,0px) + 16px)}
+main{max-width:440px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
+h1{margin:0;font-size:30px}
+.card{background:var(--panel);border-radius:18px;padding:14px 16px}
+.card[hidden],[hidden]{display:none!important}
+p{margin:0 0 8px}
+.muted{color:var(--muted);font-size:15px}
+button{font:inherit;font-weight:800;border:0;border-radius:14px;padding:10px 18px;background:var(--btn);color:var(--btn-text);cursor:pointer;margin:4px 6px 4px 0}
+button.sec{background:transparent;color:var(--btn);box-shadow:inset 0 0 0 2px var(--btn)}
+canvas.qr{display:block;margin:8px auto;width:min(300px,100%);height:auto;image-rendering:pixelated;border-radius:8px}
+video{display:block;width:100%;border-radius:12px;background:#000;max-height:50vh;object-fit:cover}
+textarea{width:100%;box-sizing:border-box;font:13px ui-monospace,monospace;border-radius:10px;padding:8px;border:1px solid var(--muted);background:transparent;color:var(--text)}
+.status{font-weight:800;font-size:20px}
+.ok{color:var(--ok)}.bad{color:var(--bad)}
+#log{font:12px/1.45 ui-monospace,monospace;white-space:pre-wrap;word-break:break-all;color:var(--muted);max-height:40vh;overflow:auto;margin:0}
+</style>
+</head>
+<body>
+<main>
+  <h1>Kopplingstest</h1>
+  <p class="muted">Testar om två enheter på samma wifi kan prata direkt med varandra via QR-koder. Öppna sidan på båda enheterna.</p>
+
+  <div class="card" id="start">
+    <p>Vilken enhet är det här?</p>
+    <button id="bHost">Jag är värd</button><button id="bJoin" class="sec">Jag ansluter</button>
+  </div>
+
+  <div class="card" id="showCard" hidden>
+    <p id="showText"></p>
+    <canvas class="qr" id="qr"></canvas>
+    <button id="bScanAnswer" hidden>Skanna svaret</button>
+    <details><summary class="muted">Visa koden som text</summary><textarea id="myCode" rows="3" readonly></textarea></details>
+  </div>
+
+  <div class="card" id="scanCard" hidden>
+    <p id="scanText"></p>
+    <video id="video"></video>
+    <details><summary class="muted">Klistra in en kod i stället</summary>
+      <textarea id="paste" rows="3"></textarea><button id="bPaste" class="sec">Använd koden</button>
+    </details>
+  </div>
+
+  <div class="card" id="liveCard" hidden>
+    <p class="status" id="status"></p>
+    <p id="rtt"></p>
+    <button id="bHello">Skicka hej</button>
+    <p id="msgs" class="muted"></p>
+  </div>
+
+  <div class="card">
+    <p class="muted">Logg (ta gärna en skärmbild om något krånglar)</p>
+    <pre id="log"></pre>
+  </div>
+</main>
+<script src="lib/qrcode.js"></script>
+<script src="lib/jsQR.js"></script>
+<script src="koppla.js"></script>
+<script>
+(() => {
+const $ = id => document.getElementById(id);
+const t0 = performance.now();
+function log(s){ $('log').textContent += `${((performance.now() - t0)/1000).toFixed(1)} s  ${s}\n`; }
+log(navigator.userAgent);
+log('BarcodeDetector: ' + ('BarcodeDetector' in window ? 'finns' : 'saknas') + ', RTCPeerConnection: ' + ('RTCPeerConnection' in window ? 'finns' : 'saknas'));
+
+let stopScan = null, onScanned = null;
+function show(id){ for (const c of ['start','showCard','scanCard','liveCard']) $(c).hidden = !id.includes(c); }
+function showCode(code, text){
+  $('showText').textContent = text; $('myCode').value = code;
+  Koppla.drawQR($('qr'), code, 600);
+  log(`Min kod (${code.length} tecken): ${code}`);
+}
+async function startScan(text, prefix, then){
+  $('scanText').textContent = text; onScanned = then;
+  try { stopScan = await Koppla.scan($('video'), prefix, code => { stopScan = null; log('Skannade en kod'); then(code); }); log('Kameran är igång'); }
+  catch(e){ log('Kameran gick inte att starta: ' + e.name + ' ' + e.message); $('scanText').textContent = 'Kameran gick inte att starta. Klistra in koden nedan i stället.'; }
+}
+$('bPaste').addEventListener('click', () => { if (stopScan){ stopScan(); stopScan = null; } if (onScanned) onScanned($('paste').value); });
+
+function watch(pc){
+  pc.addEventListener('connectionstatechange', () => log('Anslutning: ' + pc.connectionState));
+  pc.addEventListener('iceconnectionstatechange', () => log('ICE: ' + pc.iceConnectionState));
+  const cands = (pc.localDescription?.sdp.match(/^a=candidate:.*$/gm) || []);
+  log(`Egna kandidater (${cands.length}):\n  ` + cands.join('\n  '));
+}
+function live(channel, pc){
+  show(['liveCard']);
+  const set = (t, cls) => { $('status').textContent = t; $('status').className = 'status ' + cls; };
+  set('Ansluter …', '');
+  const opened = () => {
+    set('Ansluten! ✅', 'ok'); log('Datakanalen är öppen');
+    setInterval(() => { if (channel.readyState === 'open') channel.send(JSON.stringify({ t:'ping', at:performance.now() })); }, 1000);
+  };
+  if (channel.readyState === 'open') opened(); else channel.addEventListener('open', opened);
+  channel.addEventListener('close', () => { set('Kopplingen bröts', 'bad'); log('Datakanalen stängdes'); });
+  const rtts = [];
+  channel.addEventListener('message', e => {
+    const m = JSON.parse(e.data);
+    if (m.t === 'ping') channel.send(JSON.stringify({ t:'pong', at:m.at }));
+    else if (m.t === 'pong'){ rtts.push(performance.now() - m.at); if (rtts.length > 20) rtts.shift(); const s = [...rtts].sort((a, b) => a - b);
+      $('rtt').textContent = `Svarstid: ${Math.round(rtts[rtts.length-1])} ms (median ${Math.round(s[s.length >> 1])} ms, ${rtts.length} mätningar)`; }
+    else if (m.t === 'hej'){ $('msgs').textContent = `Den andra enheten sa hej kl. ${new Date().toLocaleTimeString('sv-SE')} 👋`; log('Fick hej'); }
+  });
+  $('bHello').onclick = () => { if (channel.readyState === 'open'){ channel.send(JSON.stringify({ t:'hej' })); log('Skickade hej'); } };
+  pc.addEventListener('connectionstatechange', () => { if (pc.connectionState === 'failed') set('Kunde inte ansluta ❌', 'bad'); });
+}
+
+$('bHost').addEventListener('click', async () => {
+  try {
+    log('Roll: värd'); const h = await Koppla.host(); watch(h.pc);
+    show(['showCard']); showCode(h.code, 'Steg 1: Låt den andra enheten skanna den här koden. Tryck sedan på ”Skanna svaret”.');
+    $('bScanAnswer').hidden = false;
+    $('bScanAnswer').onclick = () => {
+      show(['scanCard']);
+      startScan('Steg 2: Skanna QR-koden som den andra enheten visar.', Koppla.TAG + 'a', async code => {
+        try { await h.accept(code); log('Svaret är inläst'); live(h.channel, h.pc); }
+        catch(e){ log('Fel: ' + e.message); $('scanText').textContent = e.message; }
+      });
+    };
+  } catch(e){ log('Fel: ' + e.name + ' ' + e.message); }
+});
+$('bJoin').addEventListener('click', () => {
+  log('Roll: ansluter'); show(['scanCard']);
+  startScan('Steg 1: Skanna QR-koden på värdens skärm.', Koppla.TAG + 'o', async code => {
+    try {
+      const j = await Koppla.join(code); watch(j.pc);
+      show(['showCard']); showCode(j.code, 'Steg 2: Visa den här koden för värden så att den kan skanna den.');
+      j.channel.then(ch => live(ch, j.pc));
+      j.pc.addEventListener('connectionstatechange', () => { if (j.pc.connectionState === 'connected') log('Ansluten till värden'); });
+    } catch(e){ log('Fel: ' + e.name + ' ' + e.message); $('scanText').textContent = e.message; show(['scanCard']); }
+  });
+});
+})();
+</script>
+</body>
+</html>
