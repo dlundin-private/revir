@@ -65,13 +65,15 @@ textarea{width:100%;box-sizing:border-box;font:13px ui-monospace,monospace;borde
 </main>
 <script src="lib/qrcode.js"></script>
 <script src="lib/jsQR.js"></script>
-<script src="koppla.js"></script>
+<!-- Höj ?v= när koppla.js ändras, annars kan webbläsaren blanda gammal och ny kod. -->
+<script src="koppla.js?v=2"></script>
 <script>
 (() => {
 const $ = id => document.getElementById(id);
 const t0 = performance.now();
 function log(s){ $('log').textContent += `${((performance.now() - t0)/1000).toFixed(1)} s  ${s}\n`; }
 log(navigator.userAgent);
+if (!Koppla.openCamera){ log('Gammal version av koppla.js i webbläsarens cache. Vänta några minuter och ladda om.'); }
 log('BarcodeDetector: ' + ('BarcodeDetector' in window ? 'finns' : 'saknas') + ', RTCPeerConnection: ' + ('RTCPeerConnection' in window ? 'finns' : 'saknas'));
 
 let stopScan = null, onScanned = null, cam = null;
