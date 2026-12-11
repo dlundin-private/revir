@@ -19,6 +19,9 @@ const Koppla = (() => {
       if (m[1] === '1' && m[2].toLowerCase() === 'udp' && !cands.includes(m[3] + ',' + m[4])) cands.push(m[3] + ',' + m[4]);
     }
     if (!ufrag || !pwd || !fp || !cands.length) throw new Error('Kunde inte läsa kopplingsdata');
+    // Vanliga IPv4-adresser först, eftersom bara fyra får plats.
+    const rank = c => /^\d+\.\d+\.\d+\.\d+,/.test(c) ? 0 : c.includes('.local,') ? 1 : 2;
+    cands.sort((a, b) => rank(a) - rank(b));
     return [TAG + kind, ufrag, pwd, hexToB64(fp), cands.slice(0, 4).join(';')].join('|');
   }
 
@@ -75,15 +78,21 @@ const Koppla = (() => {
     for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c)) g.fillRect((c + quiet)*cell, (r + quiet)*cell, cell, cell);
   }
 
-  // Läser QR-koder från bakre kameran tills en kod som börjar med prefix hittas.
-  // Ger en funktion som stänger av kameran.
-  async function scan(video, prefix, onCode){
-    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+  // Bakre kameran. Den ska vara igång medan kopplingsdatan skapas och tills enheterna
+  // är anslutna: med kamerabehörighet visar iPhone och Chrome enhetens riktiga
+  // adress på wifi i stället för ett påhittat ”.local”-namn, som den andra enheten
+  // ofta inte kan slå upp.
+  const openCamera = () => navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+  const closeCamera = stream => stream && stream.getTracks().forEach(t => t.stop());
+
+  // Läser QR-koder från strömmen tills en kod som börjar med prefix hittas.
+  // Ger en funktion som slutar läsa. Strömmen stängs med closeCamera().
+  async function scan(video, stream, prefix, onCode){
     video.setAttribute('playsinline', ''); video.muted = true; video.srcObject = stream;
     await video.play();
     const cv = document.createElement('canvas'), g = cv.getContext('2d', { willReadFrequently: true });
     let done = false, last = 0;
-    const stop = () => { done = true; stream.getTracks().forEach(t => t.stop()); video.srcObject = null; };
+    const stop = () => { done = true; video.srcObject = null; };
     const tick = t => {
       if (done) return;
       if (t - last > 120 && video.videoWidth){
@@ -99,5 +108,8 @@ const Koppla = (() => {
     return stop;
   }
 
-  return { host, join, drawQR, scan, TAG };
+  // Adresserna i en kod, för felsökning.
+  const candidatesIn = code => (String(code).split('|')[4] || '').split(';');
+
+  return { host, join, drawQR, openCamera, closeCamera, scan, candidatesIn, TAG };
 })();

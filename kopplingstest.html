@@ -74,8 +74,14 @@ function log(s){ $('log').textContent += `${((performance.now() - t0)/1000).toFi
 log(navigator.userAgent);
 log('BarcodeDetector: ' + ('BarcodeDetector' in window ? 'finns' : 'saknas') + ', RTCPeerConnection: ' + ('RTCPeerConnection' in window ? 'finns' : 'saknas'));
 
-let stopScan = null, onScanned = null;
+let stopScan = null, onScanned = null, cam = null;
 function show(id){ for (const c of ['start','showCard','scanCard','liveCard']) $(c).hidden = !id.includes(c); }
+// Kameran startas först och får vara igång tills enheterna är anslutna (se koppla.js).
+async function camera(){
+  try { cam = await Koppla.openCamera(); log('Kameran är tillåten'); }
+  catch(e){ log('Kameran gick inte att starta: ' + e.name + ' ' + e.message); }
+}
+function release(){ if (cam){ Koppla.closeCamera(cam); cam = null; log('Kameran är avstängd'); } }
 function showCode(code, text){
   $('showText').textContent = text; $('myCode').value = code;
   Koppla.drawQR($('qr'), code, 600);
@@ -83,16 +89,39 @@ function showCode(code, text){
 }
 async function startScan(text, prefix, then){
   $('scanText').textContent = text; onScanned = then;
-  try { stopScan = await Koppla.scan($('video'), prefix, code => { stopScan = null; log('Skannade en kod'); then(code); }); log('Kameran är igång'); }
-  catch(e){ log('Kameran gick inte att starta: ' + e.name + ' ' + e.message); $('scanText').textContent = 'Kameran gick inte att starta. Klistra in koden nedan i stället.'; }
+  const got = code => { stopScan = null; log('Skannade en kod. Den andra enhetens adresser: ' + Koppla.candidatesIn(code).join('  ')); then(code); };
+  if (!cam){ $('scanText').textContent = 'Kameran gick inte att starta. Klistra in koden nedan i stället.'; return; }
+  try { stopScan = await Koppla.scan($('video'), cam, prefix, got); }
+  catch(e){ log('Kunde inte visa kameran: ' + e.name + ' ' + e.message); }
 }
-$('bPaste').addEventListener('click', () => { if (stopScan){ stopScan(); stopScan = null; } if (onScanned) onScanned($('paste').value); });
+$('bPaste').addEventListener('click', () => {
+  if (stopScan){ stopScan(); stopScan = null; }
+  if (onScanned){ log('Inklistrad kod. Den andra enhetens adresser: ' + Koppla.candidatesIn($('paste').value).join('  ')); onScanned($('paste').value); }
+});
 
+async function dumpStats(pc){
+  try {
+    const st = await pc.getStats(), byId = {};
+    st.forEach(r => { byId[r.id] = r; });
+    const lines = [];
+    st.forEach(r => {
+      if (r.type !== 'candidate-pair') return;
+      const l = byId[r.localCandidateId] || {}, m = byId[r.remoteCandidateId] || {};
+      lines.push(`${l.address || l.ip || '?'}:${l.port} → ${m.address || m.ip || '?'}:${m.port}  ${r.state}, skickade ${r.requestsSent || 0}, svar ${r.responsesReceived || 0}`);
+    });
+    log(`Försök (${lines.length}):\n  ` + (lines.join('\n  ') || 'inga'));
+  } catch(e){ log('Ingen statistik: ' + e.message); }
+}
 function watch(pc){
-  pc.addEventListener('connectionstatechange', () => log('Anslutning: ' + pc.connectionState));
+  pc.addEventListener('connectionstatechange', () => {
+    log('Anslutning: ' + pc.connectionState);
+    if (pc.connectionState === 'connected' || pc.connectionState === 'failed') release();
+    if (pc.connectionState === 'failed') dumpStats(pc);
+  });
   pc.addEventListener('iceconnectionstatechange', () => log('ICE: ' + pc.iceConnectionState));
   const cands = (pc.localDescription?.sdp.match(/^a=candidate:.*$/gm) || []);
-  log(`Egna kandidater (${cands.length}):\n  ` + cands.join('\n  '));
+  const hidden = cands.length && cands.every(c => / \S+\.local /.test(c));
+  log(`Egna kandidater (${cands.length}${hidden ? ', bara .local-namn' : ''}):\n  ` + cands.join('\n  '));
 }
 function live(channel, pc){
   show(['liveCard']);
@@ -118,7 +147,8 @@ function live(channel, pc){
 
 $('bHost').addEventListener('click', async () => {
   try {
-    log('Roll: värd'); const h = await Koppla.host(); watch(h.pc);
+    log('Roll: värd'); await camera();
+    const h = await Koppla.host(); watch(h.pc);
     show(['showCard']); showCode(h.code, 'Steg 1: Låt den andra enheten skanna den här koden. Tryck sedan på ”Skanna svaret”.');
     $('bScanAnswer').hidden = false;
     $('bScanAnswer').onclick = () => {
@@ -130,14 +160,16 @@ $('bHost').addEventListener('click', async () => {
     };
   } catch(e){ log('Fel: ' + e.name + ' ' + e.message); }
 });
-$('bJoin').addEventListener('click', () => {
-  log('Roll: ansluter'); show(['scanCard']);
+$('bJoin').addEventListener('click', async () => {
+  log('Roll: ansluter'); show(['scanCard']); await camera();
   startScan('Steg 1: Skanna QR-koden på värdens skärm.', Koppla.TAG + 'o', async code => {
     try {
       const j = await Koppla.join(code); watch(j.pc);
       show(['showCard']); showCode(j.code, 'Steg 2: Visa den här koden för värden så att den kan skanna den.');
       j.channel.then(ch => live(ch, j.pc));
-      j.pc.addEventListener('connectionstatechange', () => { if (j.pc.connectionState === 'connected') log('Ansluten till värden'); });
+      j.pc.addEventListener('connectionstatechange', () => {
+        if (j.pc.connectionState === 'failed'){ $('showText').textContent = 'Kunde inte ansluta ❌ Se loggen nedan.'; $('qr').hidden = true; }
+      });
     } catch(e){ log('Fel: ' + e.name + ' ' + e.message); $('scanText').textContent = e.message; show(['scanCard']); }
   });
 });
